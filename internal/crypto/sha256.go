@@ -7,7 +7,7 @@ import (
 	"math/bits"
 )
 
-// SHA-256 po FIPS 180-4; knjiga str. 85-88, Listing 7.5.
+// SHA-256 po FIPS 180-4; knjiga str. 85-89, Listing 7.5.
 
 const (
 	sha256Size      = 32 // dužina heša u bajtovima
