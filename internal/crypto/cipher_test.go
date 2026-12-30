@@ -300,3 +300,31 @@ func TestDefaultTEAAlg(t *testing.T) {
 		t.Fatal("dešifrovani podaci nisu isti kao original")
 	}
 }
+
+func TestCheckIVAndCiphertextSize(t *testing.T) {
+	forEachAlg(t, func(t *testing.T, alg string) {
+		_, iv := newCipher(t, alg)
+		if err := CheckIV(alg, iv); err != nil {
+			t.Errorf("ispravan IV je odbijen: %v", err)
+		}
+		if err := CheckIV(alg, append(iv, 0)); err == nil {
+			t.Error("predugačak IV je prihvaćen")
+		}
+		for _, size := range []uint64{0, 7, 8} {
+			wantOK := alg == AlgLEACTR || size == 8
+			if err := CheckCiphertextSize(alg, size); (err == nil) != wantOK {
+				t.Errorf("size %d: %v", size, err)
+			}
+		}
+	})
+
+	if err := CheckIV(AlgLEACTR, bytes.Repeat([]byte{1}, 16)); err == nil {
+		t.Error("prihvaćen je brojač koji ne kreće od 0")
+	}
+	if err := CheckIV("AES", nil); !errors.Is(err, ErrUnknownAlgorithm) {
+		t.Errorf("CheckIV: %v", err)
+	}
+	if err := CheckCiphertextSize("AES", 8); !errors.Is(err, ErrUnknownAlgorithm) {
+		t.Errorf("CheckCiphertextSize: %v", err)
+	}
+}

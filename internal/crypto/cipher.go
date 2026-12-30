@@ -3,6 +3,7 @@ package crypto
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -66,6 +67,44 @@ func NewIV(alg string) ([]byte, error) {
 		return NewCTRIV()
 	default:
 		return nil, fmt.Errorf("%w: %q", ErrUnknownAlgorithm, alg)
+	}
+}
+
+// CheckIV proverava IV iz primljene poruke pre nego što se napravi šifra.
+func CheckIV(alg string, iv []byte) error {
+	want := 0
+	switch alg {
+	case AlgTEAECB:
+	case AlgTEACBC:
+		want = teaBlockSize
+	case AlgLEACTR:
+		want = ctrBlockSize
+	default:
+		return fmt.Errorf("%w: %q", ErrUnknownAlgorithm, alg)
+	}
+	if len(iv) != want {
+		return fmt.Errorf("IV za %s mora imati %d B, a ima %d", alg, want, len(iv))
+	}
+	// Po protokolu CTR brojač uvek kreće od 0.
+	if alg == AlgLEACTR && binary.BigEndian.Uint64(iv[ctrNonceSize:]) != 0 {
+		return errors.New("CTR brojač u IV-u mora biti 0")
+	}
+	return nil
+}
+
+// CheckCiphertextSize proverava da li šifrat može imati zadatu dužinu.
+// TEA uvek ima padding, pa je bar 8 B; za LEA-CTR je dozvoljena svaka dužina.
+func CheckCiphertextSize(alg string, size uint64) error {
+	switch alg {
+	case AlgTEAECB, AlgTEACBC:
+		if size == 0 || size%teaBlockSize != 0 {
+			return errTEALength
+		}
+		return nil
+	case AlgLEACTR:
+		return nil
+	default:
+		return fmt.Errorf("%w: %q", ErrUnknownAlgorithm, alg)
 	}
 }
 

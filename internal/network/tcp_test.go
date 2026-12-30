@@ -2,7 +2,9 @@ package network
 
 import (
 	"bytes"
+	"encoding/hex"
 	"fmt"
+	"net"
 	"testing"
 	"time"
 
@@ -10,103 +12,112 @@ import (
 	"github.com/jankibananki/secure-messenger/internal/protocol"
 )
 
-func TestTCPBinaryFrame(t *testing.T) {
-	// port 0 operativni sistem bira
+const testTimeout = 5 * time.Second
+
+// Ceo put poruke: šifrovanje, slanje preko TCP-a, provera hash-a, dešifrovanje.
+func TestTCPFrame(t *testing.T) {
+	plaintext := []byte("Здраво преко TCP-а!")
+	key, err := crypto.DeriveKey("test lozinka")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// port 0: operativni sistem bira slobodan port
 	listener, err := Listen("127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer listener.Close()
 
-	//nesifrovani test bajtovi
-	payload := []byte("test transport bytes")
-
-	results := make(chan error, 1)
-
-	//simulacija primaoca
+	// Primalac
+	received := make(chan []byte, 1)
+	failed := make(chan error, 1)
 	go func() {
-		conn, err := listener.Accept()
+		data, err := receiveOne(listener.Accept, key)
 		if err != nil {
-			results <- err
+			failed <- err
 			return
 		}
-		defer conn.Close()
-
-		_ = conn.SetDeadline(
-			time.Now().Add(5 * time.Second),
-		)
-
-		header, err := protocol.ReadHeader(conn)
-		if err != nil {
-			results <- err
-			return
-		}
-
-		if header.Type != protocol.TypeMessage {
-			results <- fmt.Errorf("unexpected packet type")
-			return
-		}
-
-		var received bytes.Buffer
-
-		err = protocol.ReadPayloadVerified(
-			conn,
-			header,
-			&received,
-			crypto.NewSHA256(),
-		)
-		if err != nil {
-			results <- err
-			return
-		}
-
-		if !bytes.Equal(received.Bytes(), payload) {
-			results <- fmt.Errorf("payload mismatch")
-			return
-		}
-
-		results <- nil
+		received <- data
 	}()
 
-	// Simulacija posiljaoca.
+	// Pošiljalac
+	iv, err := crypto.NewIV(crypto.AlgLEACTR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := crypto.New(crypto.AlgLEACTR, key, iv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var enc bytes.Buffer
+	if err := c.Encrypt(&enc, bytes.NewReader(plaintext)); err != nil {
+		t.Fatal(err)
+	}
+	m, err := protocol.NewMetadata(protocol.TypeMessage, "550e8400-e29b-41d4-a716-446655440000", "Јана", crypto.AlgLEACTR, iv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := crypto.Sum256(enc.Bytes())
+	m.Size, m.Hash = uint64(enc.Len()), hex.EncodeToString(sum[:])
+
 	conn, err := Connect(listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-
-	_ = conn.SetDeadline(
-		time.Now().Add(5 * time.Second),
-	)
-
-	header := protocol.Header{
-		Version:   protocol.Version,
-		Type:      protocol.TypeMessage,
-		Sender:    "550e8400-e29b-41d4-a716-446655440000",
-		Timestamp: time.Now().UnixMilli(),
-		Algorithm: protocol.AlgorithmTEA,
-		Size:      uint32(len(payload)),
-		SHA256:    crypto.Sum256(payload),
+	if err := conn.SetDeadline(time.Now().Add(testTimeout)); err != nil {
+		t.Fatal(err)
 	}
-
-	err = protocol.WriteFrame(
-		conn,
-		header,
-		bytes.NewReader(payload),
-	)
-	if err != nil {
+	if err := protocol.WriteFrame(conn, m, &enc); err != nil {
 		t.Fatal(err)
 	}
 
-	// Proveravamo rezultat prijema.
 	select {
-	case err := <-results:
-		if err != nil {
-			t.Fatal(err)
+	case data := <-received:
+		if !bytes.Equal(data, plaintext) {
+			t.Fatalf("primljeno %q", data)
 		}
-	case <-time.After(6 * time.Second):
-		t.Fatal("TCP receive timeout")
+	case err := <-failed:
+		t.Fatal(err)
+	case <-time.After(testTimeout):
+		t.Fatal("primalac nije završio na vreme")
+	}
+}
+
+// receiveOne prihvata vezu, prima jednu poruku i dešifruje je.
+func receiveOne(accept func() (net.Conn, error), key []byte) ([]byte, error) {
+	conn, err := accept()
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(testTimeout)); err != nil {
+		return nil, err
 	}
 
-	t.Log("TCP binary frame transferred successfully")
+	m, err := protocol.ReadMetadata(conn, protocol.Limits{MaxPayloadSize: 1024})
+	if err != nil {
+		return nil, err
+	}
+	if m.Type != protocol.TypeMessage {
+		return nil, fmt.Errorf("neočekivan tip: %s", m.Type)
+	}
+	var enc, plain bytes.Buffer
+	if err := protocol.ReadPayloadVerified(conn, m, &enc); err != nil {
+		return nil, err
+	}
+
+	iv, err := hex.DecodeString(m.IV)
+	if err != nil {
+		return nil, err
+	}
+	c, err := crypto.New(m.Algorithm, key, iv)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.Decrypt(&plain, &enc); err != nil {
+		return nil, err
+	}
+	return plain.Bytes(), nil
 }
