@@ -2,14 +2,14 @@ package protocol
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"io"
 	"testing"
 	"time"
+
+	"github.com/jankibananki/secure-messenger/internal/crypto"
 )
 
-// crypto/sha256 koristimo samo u testovima.
-// U aplikaciji cemo koristiti sopstvenu implementaciju.
+// Hash racuna nasa SHA-256 implementacija (internal/crypto).
 
 const testSender = "550e8400-e29b-41d4-a716-446655440000"
 
@@ -24,7 +24,7 @@ func TestMessageRoundTrip(t *testing.T) {
 		Timestamp: time.Now().UnixMilli(),
 		Algorithm: AlgorithmTEA,
 		Size:      uint32(len(payload)),
-		SHA256:    sha256.Sum256(payload),
+		SHA256:    crypto.Sum256(payload),
 	}
 
 	var network bytes.Buffer
@@ -51,7 +51,7 @@ func TestMessageRoundTrip(t *testing.T) {
 		&network,
 		receivedHeader,
 		&receivedPayload,
-		sha256.New(),
+		crypto.NewSHA256(),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -111,7 +111,7 @@ func TestCorruptedPayload(t *testing.T) {
 		Timestamp: time.Now().UnixMilli(),
 		Algorithm: AlgorithmLEACTR,
 		Size:      uint32(len(modified)),
-		SHA256:    sha256.Sum256(original),
+		SHA256:    crypto.Sum256(original),
 	}
 
 	var network bytes.Buffer
@@ -133,7 +133,7 @@ func TestCorruptedPayload(t *testing.T) {
 		&network,
 		receivedHeader,
 		io.Discard,
-		sha256.New(),
+		crypto.NewSHA256(),
 	)
 
 	if err == nil {

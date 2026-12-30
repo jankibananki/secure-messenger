@@ -2,11 +2,11 @@ package network
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"fmt"
 	"testing"
 	"time"
 
+	"github.com/jankibananki/secure-messenger/internal/crypto"
 	"github.com/jankibananki/secure-messenger/internal/protocol"
 )
 
@@ -53,7 +53,7 @@ func TestTCPBinaryFrame(t *testing.T) {
 			conn,
 			header,
 			&received,
-			sha256.New(),
+			crypto.NewSHA256(),
 		)
 		if err != nil {
 			results <- err
@@ -86,7 +86,7 @@ func TestTCPBinaryFrame(t *testing.T) {
 		Timestamp: time.Now().UnixMilli(),
 		Algorithm: protocol.AlgorithmTEA,
 		Size:      uint32(len(payload)),
-		SHA256:    sha256.Sum256(payload),
+		SHA256:    crypto.Sum256(payload),
 	}
 
 	err = protocol.WriteFrame(
