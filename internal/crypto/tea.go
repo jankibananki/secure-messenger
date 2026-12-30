@@ -1,9 +1,11 @@
 package crypto
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 )
 
 // TEA algoritam; knjiga str. 60-62, Listing 5.5.
@@ -25,47 +27,116 @@ const (
 	TEAModeCBC
 )
 
-// DefaultTEAMode je mod koji aplikacija koristi. Kad tim odluči, menja se samo ovde.
-const DefaultTEAMode = TEAModeECB
+var (
+	errTEAPadding = errors.New("neispravan PKCS#7 padding")
+	errTEALength  = errors.New("dužina TEA šifrata mora biti pozitivan umnožak od 8")
+)
 
-var errTEAPadding = errors.New("neispravan PKCS#7 padding")
-
-// TEAEncrypt dodaje padding i šifruje podatke. ECB ne koristi iv.
+// TEAEncrypt dodaje padding i šifruje podatke iz memorije. ECB ne koristi iv.
 func TEAEncrypt(key []byte, mode TEAMode, iv []byte, plaintext []byte) ([]byte, error) {
-	k, prev, err := teaSetup(key, mode, iv)
+	c, err := newTEA(key, mode, iv)
 	if err != nil {
 		return nil, err
 	}
-
-	return teaMapBlocks(pkcs7Pad(plaintext), func(p [2]uint32) [2]uint32 {
-		if mode == TEAModeCBC {
-			p = xorBlock(p, prev) // Ci = E(Pi xor Ci-1, K)
-		}
-		c := teaEncryptBlock(p, k)
-		prev = c
-		return c
-	}), nil
+	return runInMemory(c.Encrypt, plaintext)
 }
 
-// TEADecrypt dešifruje podatke, proverava padding i uklanja ga. ECB ne koristi iv.
+// TEADecrypt dešifruje podatke iz memorije i uklanja padding. ECB ne koristi iv.
 func TEADecrypt(key []byte, mode TEAMode, iv []byte, ciphertext []byte) ([]byte, error) {
-	k, prev, err := teaSetup(key, mode, iv)
+	c, err := newTEA(key, mode, iv)
 	if err != nil {
 		return nil, err
 	}
-	if len(ciphertext) == 0 || len(ciphertext)%teaBlockSize != 0 {
-		return nil, fmt.Errorf("dužina TEA šifrata mora biti pozitivan umnožak od %d, a dobijeno je %d", teaBlockSize, len(ciphertext))
+	return runInMemory(c.Decrypt, ciphertext)
+}
+
+// runInMemory pokreće strim funkciju nad nizom bajtova.
+func runInMemory(f func(io.Writer, io.Reader) error, in []byte) ([]byte, error) {
+	var out bytes.Buffer
+	out.Grow(len(in) + teaBlockSize)
+	if err := f(&out, bytes.NewReader(in)); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+// teaCipher je TEA u zadatom modu; ispunjava interfejs Cipher.
+type teaCipher struct {
+	key  [4]uint32
+	mode TEAMode
+	iv   [2]uint32
+}
+
+func newTEA(key []byte, mode TEAMode, iv []byte) (Cipher, error) {
+	k, first, err := teaSetup(key, mode, iv)
+	if err != nil {
+		return nil, err
+	}
+	return &teaCipher{key: k, mode: mode, iv: first}, nil
+}
+
+// Encrypt šifruje pune blokove odmah, a padding dodaje tek na kraju ulaza.
+func (c *teaCipher) Encrypt(dst io.Writer, src io.Reader) error {
+	prev := c.iv
+	encrypt := func(p [2]uint32) [2]uint32 {
+		if c.mode == TEAModeCBC {
+			p = xorBlock(p, prev) // Ci = E(Pi xor Ci-1, K)
+		}
+		prev = teaEncryptBlock(p, c.key)
+		return prev
 	}
 
-	padded := teaMapBlocks(ciphertext, func(c [2]uint32) [2]uint32 {
-		p := teaDecryptBlock(c, k)
-		if mode == TEAModeCBC {
+	return forEachChunk(src, func(chunk []byte, last bool) error {
+		if last {
+			chunk = pkcs7Pad(chunk)
+		}
+		return writeChunk(dst, teaMapBlocks(chunk, encrypt))
+	})
+}
+
+// Decrypt uvek zadržava poslednji dešifrovani blok, jer se tek na kraju
+// ulaza zna da li je u njemu padding.
+func (c *teaCipher) Decrypt(dst io.Writer, src io.Reader) error {
+	prev := c.iv
+	decrypt := func(ct [2]uint32) [2]uint32 {
+		p := teaDecryptBlock(ct, c.key)
+		if c.mode == TEAModeCBC {
 			p = xorBlock(p, prev) // Pi = D(Ci, K) xor Ci-1
 		}
-		prev = c
+		prev = ct
 		return p
+	}
+
+	var held []byte // zadržani blok; prazan samo pre prvog bloka
+	return forEachChunk(src, func(chunk []byte, last bool) error {
+		if len(chunk)%teaBlockSize != 0 {
+			return errTEALength
+		}
+		if len(chunk) > 0 {
+			plain := teaMapBlocks(chunk, decrypt)
+			// Stigao je nov blok, pa zadržani sigurno nije poslednji.
+			if err := writeChunk(dst, held); err != nil {
+				return err
+			}
+			cut := len(plain) - teaBlockSize
+			held = plain[cut:]
+			if err := writeChunk(dst, plain[:cut]); err != nil {
+				return err
+			}
+		}
+		if !last {
+			return nil
+		}
+
+		if len(held) == 0 {
+			return errTEALength // prazan šifrat
+		}
+		data, err := pkcs7Unpad(held)
+		if err != nil {
+			return err
+		}
+		return writeChunk(dst, data)
 	})
-	return pkcs7Unpad(padded)
 }
 
 // teaSetup proverava parametre i deli ključ i IV na reči od 32 bita.

@@ -232,16 +232,3 @@ func TestTEADecryptArbitraryInput(t *testing.T) {
 		})
 	}
 }
-
-// Podrazumevani mod mora da radi i ako se kasnije promeni na CBC.
-func TestTEADefaultMode(t *testing.T) {
-	plain := []byte("podrazumevani mod")
-	enc, err := TEAEncrypt(teaTestKey, DefaultTEAMode, teaTestIV, plain)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dec, err := TEADecrypt(teaTestKey, DefaultTEAMode, teaTestIV, enc)
-	if err != nil || !bytes.Equal(dec, plain) {
-		t.Fatalf("dobijeno %q, greška: %v", dec, err)
-	}
-}
